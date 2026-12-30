@@ -24,7 +24,7 @@ mechanics; you only follow this loop.
    It looks up the record, probes+records if unknown/stale, and prints one line:
    `FPM new|known kind=text eol=crlf enc=utf-8 bom=1 fnl=1 ind=space:2`.
    If `kind=binary` — do not read the bytes as text; use the record only.
-   If it reports `FPM error` — the path is missing/unreadable.
+   If it reports `FPM error …` and exits 1 — the path is missing/unreadable.
 
 2. **Write back through the script** when you are replacing file content:
 
@@ -33,9 +33,13 @@ mechanics; you only follow this loop.
    ```
 
    (or `--stdin`). It preserves the recorded encoding, BOM, EOL and
-   final-newline and refreshes the record. If you must use `edit`/`write`
-   instead, **check afterwards** (`--prepare` again, or `--write`) — those
-   tools often normalise CRLF/BOM.
+   final-newline and refreshes the record. If the path is **new** (no record
+   and no file), the same call creates it as UTF-8 without BOM, with a final
+   newline and the platform EOL (`crlf` on Windows, `lf` elsewhere);
+   `--eol lf|crlf` overrides that (or converts an existing file), `--eol auto`
+   keeps the recorded style. If you must use `edit`/`write` instead,
+   **check afterwards** (`--prepare` again, or `--write`) — those tools often
+   normalise CRLF/BOM.
 
 3. **Record what tools tell you** (diff "no newline at end of file", linter
    "CRLF", compiler "mixed line endings") without re-reading the file:
@@ -60,6 +64,9 @@ mechanics; you only follow this loop.
 - Preserve `indent` style/width and `max_line_length` when generating new
   lines; do not re-indent existing lines. `mixed=1` is a red flag — don't
   silently add to it.
+- New file on Windows: create it through `--edit` (default `eol=crlf`), or
+  use the `eol=` the repo's `.gitattributes` sets for the path with `--eol`.
+  `write`/`apply_patch` emit LF unless `\r\n` is already in the text.
 - `eol=mixed`: ask the user before normalising.
 - Bytes beat the record: if a re-probe contradicts the record, trust the
   bytes, update (`--write`), and tell the user.
@@ -71,6 +78,7 @@ mechanics; you only follow this loop.
 ## Other commands
 
 `--show` (record JSON), `--list`, `--write` (probe+merge, `--quiet`),
-`--merge f=v…`, `--stale`, `--store`, `--pretty`, `--no-hash`, `--force`,
-`--workspace <dir>`. Schema/keys/merge rules: `references/store-format.md`
-(load only if you need to edit a record by hand).
+`--edit` (rewrite preserving bytes; creates a new file),
+`--eol lf|crlf|auto`, `--merge f=v…`, `--stale`, `--store`, `--pretty`,
+`--no-hash`, `--force`, `--workspace <dir>`. Schema/keys/merge rules:
+`references/store-format.md` (load only if you need to edit a record by hand).

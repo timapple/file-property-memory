@@ -12,6 +12,8 @@ Usage:
   python fileprops.py <path> [--pretty] [--no-hash]          # probe only
   python fileprops.py <path> --write [--quiet]               # probe + merge into store
   python fileprops.py <path> --show                          # print stored record
+  python fileprops.py <path> --edit [--text T | --stdin] [--eol crlf|lf|auto]
+                                       # rewrite preserving bytes; a missing path is created
   python fileprops.py <path> --merge eol=crlf --via git --detail "diff says CRLF"
   python fileprops.py <path> --stale --via edit              # after an edit: sha256=null
   python fileprops.py --store                                # print store dir
@@ -302,13 +304,18 @@ def save_record(rp, rec):
 
 
 def merge_into_store(rec, workspace, mode="probe", via="fileprops.py",
-                     fields=None, detail=None, preserved=None, force=False):
+                     fields=None, detail=None, preserved=None, force=False,
+                     path=None):
     """Merge `rec` into the store.
     mode 'probe': replace observed fields, confidence verified.
     mode 'tool-observation': merge only `fields`, mark inferred.
     mode 'edit': set sha256 null + stale true, keep everything else.
     """
-    old, rp = load_record(rec["path"], workspace)
+    # `rec["path"]` is store-facing; the real path keeps cwd-independent keys.
+    if path is not None:
+        old, rp = find_record_ci(path, workspace)
+    else:
+        old, rp = load_record(rec["path"], workspace)
     ts = now_iso()
     merged = dict(old) if old else {}
     if mode == "probe":
@@ -396,7 +403,7 @@ def store_facing_path(path, workspace):
 def contract_line(rec, known=True):
     kind = rec.get("kind")
     if rec.get("errors"):
-        return "FPM error kind=%s size=%s" % (kind, rec.get("size"))
+        return "FPM error %s" % "; ".join(str(e) for e in rec["errors"])
     parts = ["FPM", "known" if known else "new", "kind=%s" % kind]
     if kind == "text":
         parts.append("eol=%s" % rec.get("eol"))
@@ -423,17 +430,27 @@ def contract_line(rec, known=True):
 def prepare(path, workspace, force=False, quiet=False):
     """Look up; if unknown/stale, probe + record; return the contract line."""
     store_path = store_facing_path(path, workspace)
+    if not os.path.exists(path):
+        fresh = probe(path, do_hash=False)
+        fresh["path"] = store_path
+        if not quiet:
+            print(contract_line(fresh, known=False))
+        return fresh
     rec, rp = find_record_ci(path, workspace)
     known = rec is not None
     if rec is None or rec.get("stale") or rec.get("sha256") is None:
         fresh = probe(path, do_hash=True)
         fresh["path"] = store_path
+        if fresh.get("errors"):
+            if not quiet:
+                print(contract_line(fresh, known=False))
+            return fresh
         if is_noise(path, workspace) and not force:
             fresh["stale"] = False
             if not quiet:
                 print(contract_line(fresh, known=False))
             return fresh
-        rp, merged = merge_into_store(fresh, workspace)
+        rp, merged = merge_into_store(fresh, workspace, path=path)
         rec = merged
         known = known and not rec.get("stale")
     else:
@@ -486,6 +503,8 @@ def main(argv=None):
     ap.add_argument("--edit", action="store_true", help="rewrite file preserving byte conventions")
     ap.add_argument("--text", default=None, help="new file text for --edit")
     ap.add_argument("--stdin", action="store_true", help="read new file text for --edit from stdin")
+    ap.add_argument("--eol", default=None, choices=["auto", "crlf", "lf"],
+                    help="for --edit: line ending to write (auto = recorded, or platform default for a new file)")
     ap.add_argument("--brief", action="store_true", help="compact JSON instead of full")
     ap.add_argument("--merge", nargs="+", metavar="FIELD=VALUE",
                     help="merge tool-observed fields (inferred) into the record")
@@ -500,6 +519,8 @@ def main(argv=None):
     ap.add_argument("--store", action="store_true", help="print the store directory and exit")
     ap.add_argument("--list", action="store_true", help="list record keys and paths")
     args = ap.parse_args(argv)
+    if args.eol is not None and not args.edit:
+        ap.error("--eol requires --edit")
 
     workspace = find_workspace(args.workspace)
 
@@ -528,24 +549,36 @@ def main(argv=None):
     store_path = store_facing_path(path, workspace)
 
     if args.prepare:
-        prepare(path, workspace, force=args.force, quiet=args.quiet)
-        return 0
+        rec = prepare(path, workspace, force=args.force, quiet=args.quiet)
+        return 1 if rec.get("errors") else 0
 
     if args.edit:
         rec, rp = find_record_ci(path, workspace)
+        is_new = not os.path.exists(path)
         if rec is None:
-            rec = probe(path, do_hash=False)
-            rec["path"] = store_path
+            if is_new:
+                # New file: UTF-8, no BOM, final newline, platform EOL.
+                rec = {"path": store_path, "encoding": "utf-8", "bom": False,
+                       "eol": "crlf" if os.name == "nt" else "lf",
+                       "final_newline": True}
+            else:
+                rec = probe(path, do_hash=False)
+                rec["path"] = store_path
+        if args.eol in ("crlf", "lf"):
+            rec = dict(rec)
+            rec["eol"] = args.eol
         if args.text is not None:
             new_text = args.text
         elif args.stdin:
             new_text = sys.stdin.read()
         else:
             ap.error("--edit needs --text or --stdin")
+        if is_new:
+            os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
         apply_edit(path, new_text, rec, workspace)
         fresh = probe(path, do_hash=True)
         fresh["path"] = store_path
-        rp, merged = merge_into_store(fresh, workspace, mode="probe", via=args.via)
+        rp, merged = merge_into_store(fresh, workspace, mode="probe", via=args.via, path=path)
         if not args.quiet:
             print(contract_line(merged, known=True))
         return 0
@@ -566,7 +599,7 @@ def main(argv=None):
         vals["path"] = store_path
         rp, merged = merge_into_store(vals, workspace, mode="tool-observation",
                                       via=args.via, fields=list(vals.keys()),
-                                      detail=args.detail)
+                                      detail=args.detail, path=path)
         if not args.quiet:
             print(json.dumps(merged, indent=2 if args.pretty else None, ensure_ascii=False))
         return 0
@@ -575,7 +608,7 @@ def main(argv=None):
         rp, merged = merge_into_store({"path": store_path}, workspace, mode="edit",
                                       via=args.via,
                                       preserved=(args.preserved == "true") if args.preserved else None,
-                                      detail=args.detail)
+                                      detail=args.detail, path=path)
         if not args.quiet:
             print(json.dumps(merged, indent=2 if args.pretty else None, ensure_ascii=False))
         return 0
@@ -589,7 +622,7 @@ def main(argv=None):
             if not args.quiet:
                 print(json.dumps(rec, indent=2 if args.pretty else None, ensure_ascii=False))
             return 0
-        rp, merged = merge_into_store(rec, workspace)
+        rp, merged = merge_into_store(rec, workspace, path=path)
         if not args.quiet:
             print(json.dumps(merged, indent=2 if args.pretty else None, ensure_ascii=False))
         return 0

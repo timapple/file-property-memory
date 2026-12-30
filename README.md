@@ -20,8 +20,13 @@ and gives the agent a compact contract line before it touches the file.
   FPM known kind=text eol=crlf enc=utf-8 bom=1 fnl=1 ind=space:2
   ```
 
+  A missing or unreadable path prints `FPM error …` and exits 1.
+
 - `--edit <file> --text ...` or `--edit <file> --stdin` writes text through the
-  script, preserving the recorded encoding, BOM, EOL and final newline.
+  script, preserving the recorded encoding, BOM, EOL and final newline. A
+  missing path is created as UTF-8 without BOM, with a final newline and the
+  platform EOL (CRLF on Windows, LF elsewhere); `--eol lf|crlf` overrides the
+  style and `--eol auto` keeps the recorded one.
 - `--merge field=value ... --via "<tool>"` records facts reported by other
   tools, such as a diff saying `no newline at end of file`.
 - `--stale --via edit` marks a record as needing a re-probe after an edit.
@@ -89,7 +94,8 @@ python "$HOME\.dsh\skills\file-property-memory\scripts\fileprops.py" --list
 | `--store` | Print the store directory |
 
 Other flags: `--pretty`, `--no-hash`, `--via <who>`, `--detail <text>`,
-`--preserved true|false`, `--force`, `--workspace <dir>`, `--quiet`.
+`--preserved true|false`, `--force`, `--workspace <dir>`, `--quiet`,
+`--eol auto|crlf|lf`.
 
 ## What is stored
 
@@ -113,7 +119,7 @@ uses Git, add `.dsh/` to its `.gitignore`; this repository's own root
 - Binary files are detected and only their size, hash and guessed MIME type are
   recorded. Do not pass binary files to `--edit`.
 - Mixed line endings are reported as `eol=mixed`. `--edit` normalizes them to
-  LF; ask the user before editing such a file.
+  LF unless `--eol crlf|lf` is given; ask the user before editing such a file.
 - Probes read the whole file into memory to compute metadata and the hash.
   Avoid probing very large files unless the hash is needed.
 - Path-key lookups are case-insensitive, and one record represents one path;

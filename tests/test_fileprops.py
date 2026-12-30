@@ -1,9 +1,12 @@
 import codecs
 import json
+import os
+import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
+import uuid
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -12,12 +15,15 @@ SCRIPT = REPO_ROOT / "scripts" / "fileprops.py"
 
 class FilePropsTests(unittest.TestCase):
     def setUp(self):
-        self._tmp = tempfile.TemporaryDirectory()
-        self.workspace = Path(self._tmp.name)
+        # TemporaryDirectory() creates mode 0700, which a low-integrity
+        # Windows token cannot chmod or remove; a plain mkdir can.
+        self._tmp = Path(tempfile.gettempdir()) / ("fileprops-test-" + uuid.uuid4().hex)
+        self._tmp.mkdir()
+        self.workspace = self._tmp
         (self.workspace / ".dsh").mkdir()
 
     def tearDown(self):
-        self._tmp.cleanup()
+        shutil.rmtree(self._tmp, ignore_errors=True)
 
     def write(self, name, data):
         path = self.workspace / name
@@ -25,11 +31,11 @@ class FilePropsTests(unittest.TestCase):
         path.write_bytes(data)
         return path
 
-    def run_cli(self, *args, stdin_text=None):
+    def run_cli(self, *args, stdin_text=None, cwd=None):
         cmd = [sys.executable, str(SCRIPT), "--workspace", str(self.workspace), *map(str, args)]
         return subprocess.run(
             cmd,
-            cwd=str(self.workspace),
+            cwd=str(cwd or self.workspace),
             input=stdin_text,
             text=True,
             capture_output=True,
@@ -139,6 +145,65 @@ class FilePropsTests(unittest.TestCase):
         forced = self.run_cli(path, "--write", "--force", "--quiet")
         self.assertEqual(forced.returncode, 0, forced.stderr)
         self.assertEqual(len(self.records()), 1)
+
+    def test_edit_creates_missing_file_with_platform_eol(self):
+        path = self.workspace / "fresh.txt"
+        result = self.run_cli(path, "--edit", "--text", "a\nb\n", "--via", "test")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        expected = b"a\r\nb\r\n" if os.name == "nt" else b"a\nb\n"
+        self.assertEqual(path.read_bytes(), expected)
+        rec = self.show(path)
+        self.assertEqual(rec["eol"], "crlf" if os.name == "nt" else "lf")
+        self.assertEqual(rec["encoding"], "utf-8")
+        self.assertIs(rec["bom"], False)
+        self.assertIs(rec["final_newline"], True)
+
+    def test_edit_creates_missing_file_with_eol_override(self):
+        path = self.workspace / "nested" / "fresh.txt"
+        result = self.run_cli(path, "--edit", "--eol", "lf", "--text", "a\nb\n")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(path.read_bytes(), b"a\nb\n")
+        self.assertEqual(self.show(path)["eol"], "lf")
+
+    def test_edit_eol_override_converts_lf_to_crlf(self):
+        path = self.write("sample.txt", b"a\nb\n")
+        self.run_cli(path, "--prepare")
+        result = self.run_cli(path, "--edit", "--eol", "crlf", "--text", "x\ny\n")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(path.read_bytes(), b"x\r\ny\r\n")
+        self.assertEqual(self.show(path)["eol"], "crlf")
+
+    def test_prepare_missing_file_exits_1_without_record(self):
+        result = self.run_cli(self.workspace / "missing.txt", "--prepare")
+        self.assertEqual(result.returncode, 1)
+        self.assertTrue(result.stdout.startswith("FPM error "), result.stdout)
+        self.assertEqual(self.records(), [])
+
+    def test_prepare_deleted_file_exits_1_even_with_record(self):
+        path = self.write("gone.txt", b"a\n")
+        self.run_cli(path, "--prepare")
+        path.unlink()
+        result = self.run_cli(path, "--prepare")
+        self.assertEqual(result.returncode, 1)
+        self.assertTrue(result.stdout.startswith("FPM error "), result.stdout)
+
+    def test_eol_flag_requires_edit(self):
+        path = self.write("sample.txt", b"a\n")
+        result = self.run_cli(path, "--prepare", "--eol", "crlf")
+        self.assertEqual(result.returncode, 2)
+
+    def test_workspace_flag_is_cwd_independent(self):
+        path = self.write("sub/sample.txt", b"a\n")
+        result = self.run_cli(path, "--prepare", cwd=REPO_ROOT)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(len(self.records()), 1)
+        self.assertEqual(self.show(path)["eol"], "lf")
+
+        fresh = self.workspace / "fresh.txt"
+        edited = self.run_cli(fresh, "--edit", "--eol", "lf", "--text", "x\ny\n", cwd=REPO_ROOT)
+        self.assertEqual(edited.returncode, 0, edited.stderr)
+        self.assertEqual(fresh.read_bytes(), b"x\ny\n")
+        self.assertEqual(self.show(fresh)["eol"], "lf")
 
     def test_show_missing_returns_not_found(self):
         result = self.run_cli(self.workspace / "missing.txt", "--show")

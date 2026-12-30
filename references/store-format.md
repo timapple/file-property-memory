@@ -57,5 +57,9 @@ Binary record: `kind`, `size`, `sha256`, `mtime`, `mime_guess` (if known),
   becomes `inferred` unless already `verified`; append `tool-observation`.
 - **Edit (`--stale` or `--edit`)**: `--stale` sets `sha256: null`,
   `stale: true`, appends `edit`. `--edit` re-probes and stores fresh values.
+- **New file (`--edit` on a missing path)**: creates the file as UTF-8
+  without BOM, `final_newline: true`, `eol` `crlf` on Windows (`lf`
+  elsewhere) unless `--eol lf|crlf` overrides it; the post-write probe
+  records the actual bytes.
 - **Contradiction**: trust bytes — `--write` updates fields; mention it to the
   user.
