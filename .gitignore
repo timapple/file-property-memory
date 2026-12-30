@@ -1,0 +1,7 @@
+# Runtime state and local environments
+.dsh/
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
